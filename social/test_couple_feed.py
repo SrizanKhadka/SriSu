@@ -342,9 +342,9 @@ class CoupleFeedTests(FeedFixtures, APITestCase):
         for target in (a, b):
             self.moment(target)
         b.members.all().update(city="Kathmandu", country="Nepal")
-        self.assertEqual([r["couple"]["id"] for r in self.get_data()["results"]], [a.pk, b.pk])
+        self.assertEqual([r["couple"]["id"] for r in self.get_data()["results"]], [b.pk, a.pk])
         UserInterestModel.objects.create(user=viewer, name="Music")
-        # Personal selections supersede the shared fallback; local b now ranks first.
+        # Local composition takes precedence; changing interests keeps local b first.
         self.assertEqual(self.get_data()["results"][0]["couple"]["id"], b.pk)
 
     def test_faves_block_and_membership_change_invalidate_content_on_next_page(self):
@@ -505,3 +505,354 @@ class CoupleFaveConcurrencyTests(FeedFixtures, APITransactionTestCase):
                 job.result(timeout=20)
         # Delete started after the add acquired the user lock and must run last.
         self.assertFalse(CoupleFaveModel.objects.exists())
+
+
+class ExploreIntegrationTests(FeedFixtures, APITestCase):
+    def test_global_cursor_rejects_changed_preferences_without_invalidating_faves(self):
+        for _ in range(2):
+            target = self.couple()
+            self.moment(target)
+            self.client.put(self.fave_url(target))
+        global_page = self.get_data(page_size=1)
+        faves_page = self.get_data(section='faves', page_size=1)
+        self.viewer.city, self.viewer.country = 'Kathmandu', 'Nepal'
+        self.viewer.save()
+        self.assertEqual(self.client.get(global_page['next']).status_code, 409)
+        self.assertEqual(self.client.get(faves_page['next']).status_code, 200)
+        global_page = self.get_data(page_size=1)
+        UserInterestModel.objects.create(user=self.viewer, name='Cooking')
+        self.assertEqual(self.client.get(global_page['next']).status_code, 409)
+        global_page = self.get_data(page_size=1)
+        self.viewer.full_name = 'Changed display name'
+        self.viewer.save()
+        self.assertEqual(self.client.get(global_page['next']).status_code, 200)
+
+    def test_conditional_noop_is_barrier_to_delayed_opposite_and_retry(self):
+        target = self.couple()
+        initial = self.get_data(self.fave_url(target))
+        self.assertFalse(initial['is_faved'])
+        self.assertEqual(initial['version'], 0)
+        # The user cancelled an in-flight Add before that old request reached Django.
+        self.assertEqual(self.client.delete(self.fave_url(target), HTTP_IF_MATCH='0').status_code, 204)
+        self.assertEqual(self.client.put(self.fave_url(target), HTTP_IF_MATCH='0').status_code, 409)
+        self.assertFalse(CoupleFaveModel.objects.exists())
+        fresh = self.get_data(self.fave_url(target))
+        added = self.client.put(self.fave_url(target), HTTP_IF_MATCH=str(fresh['version']))
+        self.assertEqual(added.status_code, 201)
+        # Lost acknowledgement: re-read and explicitly retry safely, never duplicate.
+        confirmed = self.get_data(self.fave_url(target))
+        self.assertTrue(confirmed['is_faved'])
+        retry = self.client.put(self.fave_url(target), HTTP_IF_MATCH=str(confirmed['version']))
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(CoupleFaveModel.objects.count(), 1)
+        self.assertGreater(retry.data['data']['version'], confirmed['version'])
+        for invalid in ('-1', 'abc', '1.2', '9'*19):
+            self.assertEqual(self.client.delete(self.fave_url(target), HTTP_IF_MATCH=invalid).status_code, 400)
+
+    def locate(self, couple, city, country):
+        for person in couple.members.all():
+            person.city, person.country = city, country
+            person.save(update_fields=['city', 'country'])
+
+    @override_settings(COUPLE_FEED_CANDIDATE_LIMIT=2)
+    def test_local_retrieval_precedes_worldwide_cap_and_broad_scope_is_explicit(self):
+        self.viewer.city, self.viewer.country = 'Kathmandu', 'Nepal'
+        self.viewer.save()
+        outside, country, city = [self.couple() for _ in range(3)]
+        for couple in (outside, country, city):
+            self.moment(couple)
+        self.locate(outside, 'Sydney', 'Australia')
+        self.locate(country, 'Pokhara', 'Nepal')
+        self.locate(city, 'Kathmandu', 'Nepal')
+        result = self.get_data(page_size=1)
+        self.assertEqual(result['results'][0]['couple']['id'], city.pk)
+        self.assertEqual(result['coverage'], 'local_with_fallback')
+        following = self.get_data(result['next'])
+        self.assertEqual(following['results'][0]['couple']['id'], country.pk)
+        self.assertEqual(self.client.get(result['next'] + '&scope=broad').status_code, 400)
+        self.assertEqual(self.get_data(scope='broad')['coverage'], 'broader')
+        self.client.put(self.fave_url(outside))
+        saved = self.get_data(section='faves')
+        self.assertEqual([row['couple']['id'] for row in saved['results']], [outside.pk])
+        self.locate(outside, 'Tokyo', 'Japan')
+        self.assertEqual(len(self.get_data(section='faves')['results']), 1)
+
+    def test_cold_starts_and_local_shortage_explain_fallback(self):
+        target = self.couple()
+        self.locate(target, 'Sydney', 'Australia')
+        self.moment(target)
+        for city, country, expected in ((None,None,'broader'), ('Kathmandu','Nepal','local_with_fallback')):
+            self.viewer.city, self.viewer.country = city, country
+            self.viewer.save()
+            response = self.get_data()
+            self.assertEqual(len(response['results']), 1)
+            self.assertEqual(response['coverage'], expected)
+        now = timezone.now()
+        self.assertAlmostEqual(rank_score(set(), set(), (None,None), [(None,None)], False, now, now,
+                                          normalize_missing=True), 100 * 15 / 35)
+        self.assertLess(rank_score({'cooking'}, {'cycling'}, (None,None), [(None,None)], False, now, now,
+                                  normalize_missing=True), 100 * 15 / 35)
+
+    def test_public_identity_requires_both_current_consents_and_withdraws_on_edit(self):
+        from social.models import CouplePrivacyConsentModel
+        from social.services.couple_profile_sections import audience, digest, raw_sections
+        target = self.couple()
+        self.moment(target)
+        members = list(target.memberships.select_related('user').order_by('position'))
+        for position, member in enumerate(members):
+            member.user.full_name = ['Alex', 'Sam'][position]
+            member.user.save(update_fields=['full_name'])
+        target.privacy_proposal_version = 1
+        target.privacy_proposal = {'sections':['identity'], 'audience':audience(members),
+            'fingerprints':{'identity':digest(raw_sections(target, members, self.viewer)['identity'])}}
+        target.save()
+        self.assertNotIn('display_name', self.get_data()['results'][0]['couple'])
+        for member in members:
+            CouplePrivacyConsentModel.objects.create(couple=target, user=member.user, proposal_version=1)
+        self.assertEqual(self.get_data()['results'][0]['couple']['display_name'], 'Alex & Sam')
+        members[0].user.full_name = 'Changed private identity'
+        members[0].user.save(update_fields=['full_name'])
+        visible = self.get_data(reverse('couple-feed-check'), couples=str(target.pk))
+        self.assertEqual(visible['results'][0]['couple'], {'id':target.pk})
+
+    def test_visible_revalidation_filters_faves_and_rechecks_expiry_and_permission(self):
+        a, b = self.couple(), self.couple()
+        self.moment(a)
+        self.moment(b)
+        self.client.put(self.fave_url(a))
+        url = reverse('couple-feed-check')
+        self.assertEqual([r['couple']['id'] for r in self.get_data(url, couples=f'{a.pk},{b.pk}', section='faves')['results']], [a.pk])
+        from social.services.couple_feed_service import cards
+        def withdrawn(*args, **kwargs):
+            result = cards(*args, **kwargs)
+            CoupleMomentModel.objects.filter(couple=a).update(visibility='private')
+            CoupleMomentModel.objects.filter(couple=b).update(expires_at=timezone.now())
+            return result
+        with patch('social.api.couple_views.cards', side_effect=withdrawn):
+            self.assertEqual(self.get_data(url, couples=f'{a.pk},{b.pk}')['results'], [])
+        for invalid in ('', 'a', ','.join(['1']*51)):
+            self.assertEqual(self.client.get(url, {'couples':invalid}).status_code, 400)
+
+    def test_mutation_during_visible_or_library_response_cannot_stamp_old_data_as_new(self):
+        target = self.couple()
+        self.moment(target)
+        self.client.put(self.fave_url(target))
+        from social.services.couple_feed_service import cards
+        def removed(*args, **kwargs):
+            result = cards(*args, **kwargs)
+            remove_fave(self.viewer, target.pk)
+            return result
+        with patch('social.api.couple_views.cards', side_effect=removed):
+            self.assertEqual(self.client.get(reverse('couple-feed-check'), {'couples':target.pk}).status_code, 409)
+        self.client.put(self.fave_url(target))
+        from social.services.discovery_identity import identities
+        def removed_identity(*args, **kwargs):
+            result = identities(*args, **kwargs)
+            remove_fave(self.viewer, target.pk)
+            return result
+        with patch('social.api.couple_views.identities', side_effect=removed_identity):
+            self.assertEqual(self.client.get(self.library_url).status_code, 409)
+
+
+class ConditionalFaveConcurrencyTests(FeedFixtures, APITransactionTestCase):
+    @skipUnlessDBFeature('has_select_for_update')
+    def test_same_revision_concurrent_opposites_have_one_winner(self):
+        from social.services.fave_service import FaveConflict, fave_version
+        target = self.couple()
+        barrier = Barrier(2)
+        def write(desired):
+            try:
+                barrier.wait(timeout=10)
+                try:
+                    (add_fave if desired else remove_fave)(self.viewer, target.pk, 0)
+                    return desired
+                except FaveConflict:
+                    return 'conflict'
+            finally:
+                connections.close_all()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(write, desired) for desired in (True, False)]
+            result = [job.result(timeout=20) for job in jobs]
+        self.assertEqual(result.count('conflict'), 1)
+        self.assertEqual(fave_version(self.viewer), 1)
+        winner = next(value for value in result if value != 'conflict')
+        self.assertEqual(CoupleFaveModel.objects.filter(user=self.viewer, couple=target).exists(), winner)
+
+
+class DiscoverSearchTests(FeedFixtures, APITestCase):
+    def publish_sections(self, couple, sections=("identity", "interests")):
+        from social.models import CouplePrivacyConsentModel
+        from social.services.couple_profile_sections import audience, digest, raw_sections
+        members = list(couple.memberships.select_related("user").order_by("position"))
+        raw = raw_sections(couple, members, self.viewer)
+        couple.privacy_proposal_version += 1
+        couple.privacy_proposal = {"sections": list(sections), "audience": audience(members),
+            "fingerprints": {key: digest(raw[key]) for key in sections}}
+        couple.save(update_fields=["privacy_proposal", "privacy_proposal_version"])
+        couple.privacy_consents.all().delete()
+        for member in members:
+            CouplePrivacyConsentModel.objects.create(couple=couple, user=member.user,
+                proposal_version=couple.privacy_proposal_version)
+
+    def named_couple(self, name="Alex", interest=None, publish=True):
+        couple = self.couple()
+        for position, member in enumerate(couple.memberships.select_related("user")):
+            member.user.full_name = name if position == 0 else "Sam"
+            member.user.save(update_fields=["full_name"])
+            if interest:
+                UserInterestModel.objects.create(user=member.user, name=interest.name, interest=interest)
+        self.moment(couple)
+        if publish:
+            self.publish_sections(couple)
+        return couple
+
+    def test_search_only_matches_current_consented_names_and_shared_interests(self):
+        hiking = InterestModel.objects.create(name="Trail Walking")
+        target = self.named_couple(interest=hiking)
+        hidden = self.named_couple("Private Alex", hiking, publish=False)
+        response = self.get_data(q="  ＡＬＥＸ  sam ", interest_id=hiking.pk)
+        self.assertEqual(response["q"], "alex sam")
+        self.assertEqual(response["interest_id"], hiking.pk)
+        self.assertEqual([row["couple"]["id"] for row in response["results"]], [target.pk])
+        public = response["results"][0]["couple"]
+        self.assertEqual(public["shared_interests"], ["Trail Walking"])
+        self.assertEqual([p["name"] for p in public["members"]], ["Alex", "Sam"])
+        self.assertNotIn("photo", public["members"][0])
+        self.assertNotIn("phone_number", public["members"][0])
+        self.assertEqual(len(self.get_data(q="trail")["results"]), 1)
+        for query in ("Private Alex", "Public moment", self.viewer.phone_number, "%"):
+            self.assertEqual(self.get_data(q=query)["results"], [])
+        hidden_member = hidden.memberships.first()
+        hidden_member.partner_nickname = "Private alias"
+        hidden_member.save(update_fields=["partner_nickname"])
+        self.assertEqual(self.get_data(q="Private alias")["results"], [])
+
+    def test_individual_interest_and_stale_consent_never_become_search_filters(self):
+        interest = InterestModel.objects.create(name="Sketching")
+        target = self.named_couple()
+        member = target.memberships.first()
+        UserInterestModel.objects.create(user=member.user, name=interest.name, interest=interest)
+        self.publish_sections(target)
+        self.assertEqual(self.get_data(interest_id=interest.pk)["results"], [])
+        other = target.memberships.exclude(pk=member.pk).first()
+        UserInterestModel.objects.create(user=other.user, name=interest.name, interest=interest)
+        self.assertEqual(self.get_data(interest_id=interest.pk)["results"], [])
+        self.publish_sections(target)
+        self.assertEqual(len(self.get_data(interest_id=interest.pk)["results"]), 1)
+        UserInterestModel.objects.filter(user=member.user).update(removed=True)
+        self.assertEqual(self.get_data(interest_id=interest.pk)["results"], [])
+
+    def test_name_edits_revoke_search_and_visible_results_without_reapproving(self):
+        target = self.named_couple()
+        self.assertEqual(len(self.get_data(q="Alex")["results"]), 1)
+        member = target.memberships.first()
+        member.user.full_name = "Unapproved replacement"
+        member.user.save(update_fields=["full_name"])
+        for query in ("Alex", "replacement"):
+            self.assertEqual(self.get_data(q=query)["results"], [])
+            self.assertEqual(self.get_data(reverse("couple-feed-check"), couples=str(target.pk), q=query)["results"], [])
+        self.assertNotIn("members", self.get_data()["results"][0]["couple"])
+
+    def test_query_interest_are_validated_bound_and_omitted_cursor_values_inherit(self):
+        interest = InterestModel.objects.create(name="Puzzles")
+        for _ in range(3):
+            self.named_couple(interest=interest)
+        first = self.get_data(q="Alex", interest_id=interest.pk, page_size=1)
+        self.assertIsNotNone(first["next"])
+        second = self.get_data(first["next"])
+        self.assertEqual((second["q"], second["interest_id"]), ("alex", interest.pk))
+        self.assertNotEqual(first["results"][0]["couple"]["id"], second["results"][0]["couple"]["id"])
+        for suffix in ("&q=Sam", "&q=", "&interest_id=999999"):
+            self.assertEqual(self.client.get(first["next"] + suffix).status_code, 400)
+        for invalid in ({"q":"x"*81}, {"q":"a\x00b"}, {"interest_id":"-1"},
+                        {"interest_id":"wrong"}, {"interest_id":999999}):
+            self.assertEqual(self.client.get(self.feed_url, invalid).status_code, 400)
+        self.assertEqual(self.client.get(self.feed_url + "?q=Alex&q=Sam").status_code, 400)
+        interest.name = "Renamed puzzles"
+        interest.save(update_fields=["name"])
+        self.assertEqual(self.client.get(first["next"]).status_code, 409)
+
+    @override_settings(COUPLE_FEED_CANDIDATE_LIMIT=1)
+    def test_search_matches_are_selected_before_global_candidate_limit(self):
+        for _ in range(4):
+            self.named_couple("Different")
+        target = self.named_couple("Unique searchable")
+        result = self.get_data(q="unique")
+        self.assertEqual([row["couple"]["id"] for row in result["results"]], [target.pk])
+        self.assertEqual(self.get_data(q="nothing matching")["empty_reason"], "no_results")
+
+    def test_faves_filter_is_strict_and_library_total_is_private_not_page_length(self):
+        one = self.named_couple("Matching")
+        two = self.named_couple("Different")
+        unsaved = self.named_couple("Matching")
+        self.client.put(self.fave_url(one))
+        self.client.put(self.fave_url(two))
+        result = self.get_data(section="faves", q="Matching")
+        self.assertEqual([row["couple"]["id"] for row in result["results"]], [one.pk])
+        self.assertNotIn(unsaved.pk, [row["couple"]["id"] for row in result["results"]])
+        library = self.get_data(self.library_url, page_size=1)
+        self.assertEqual(library["total_count"], 2)
+        self.assertEqual(len(library["results"]), 1)
+        self.assertEqual(self.get_data(library["next"])["total_count"], 2)
+        self.client.force_authenticate(self.user())
+        self.assertEqual(self.get_data(self.library_url)["total_count"], 0)
+
+    def test_consent_withdrawal_during_hydration_removes_filtered_result(self):
+        target = self.named_couple()
+        from social.services.couple_feed_service import cards
+        def withdraw(*args, **kwargs):
+            values = cards(*args, **kwargs)
+            target.privacy_consents.all().delete()
+            return values
+        with patch("social.services.couple_feed_service.cards", side_effect=withdraw):
+            self.assertEqual(self.get_data(q="Alex")["results"], [])
+        self.publish_sections(target)
+        with patch("social.api.couple_views.cards", side_effect=withdraw):
+            self.assertEqual(self.get_data(reverse("couple-feed-check"), couples=str(target.pk), q="Alex")["results"], [])
+
+    def test_three_distinct_previews_preserve_latest_and_filter_each_expiry(self):
+        target = self.couple()
+        moments = [self.moment(target, hours=hours) for hours in (4, 3, 2, 1)]
+        self.moment(target, visibility="private")
+        self.moment(target, hours=25)
+        result = self.get_data()["results"][0]
+        self.assertEqual([m["id"] for m in result["previews"]], [m.pk for m in reversed(moments[1:])])
+        self.assertEqual(result["preview"], result["previews"][0])
+        from social.services.couple_feed_service import cards
+        def expire_latest(*args, **kwargs):
+            values = cards(*args, **kwargs)
+            CoupleMomentModel.objects.filter(pk=moments[-1].pk).update(expires_at=timezone.now())
+            return values
+        with patch("social.api.couple_views.cards", side_effect=expire_latest):
+            result = self.get_data(reverse("couple-feed-check"), couples=str(target.pk))["results"][0]
+        self.assertEqual(result["preview"]["id"], moments[-2].pk)
+        self.assertNotIn(moments[-1].pk, [m["id"] for m in result["previews"]])
+
+    def add_video_moments(self):
+        from social.models import CoupleMomentPhotoModel, MomentVideo
+        target = self.couple()
+        for hours in (3, 2, 1):
+            moment = self.moment(target, hours=hours)
+            video = MomentVideo.objects.create(owner=moment.created_by, source_bytes=1024, received_bytes=1024,
+                duration_ms=2000, width=640, height=360, state="ready")
+            CoupleMomentPhotoModel.objects.create(moment=moment, image="synthetic/poster.jpg", video=video,
+                width=640, height=360, order=0)
+            if hours == 1:
+                CoupleMomentPhotoModel.objects.create(moment=moment, image="synthetic/photo.jpg", width=640, height=360, order=1)
+        return target
+
+    def test_video_card_query_count_is_bounded_and_poster_media_kind_are_real(self):
+        self.add_video_moments()
+        with CaptureQueriesContext(connection) as small:
+            first = self.get_data()
+        for _ in range(9):
+            self.add_video_moments()
+        with CaptureQueriesContext(connection) as large:
+            result = self.get_data()
+        self.assertEqual(len(small), len(large))
+        self.assertEqual(len(result["results"]), 10)
+        previews = first["results"][0]["previews"]
+        self.assertEqual([p["media_kind"] for p in previews], ["mixed", "video", "video"])
+        self.assertEqual(previews[0]["poster_url"], previews[0]["photos"][0]["image"])
+        self.assertTrue(previews[0]["poster_url"].startswith("http://testserver/api/social/couple-moments/"))
+        self.assertFalse(CoupleMomentViewModel.objects.exists())
