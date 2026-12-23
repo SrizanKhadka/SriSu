@@ -82,6 +82,12 @@
         },
         "parameters": [
           {
+            "name": "occasions",
+            "in": "query",
+            "description": "Include current member-relative occasion flags for the shared daily question day (UTC before assignment).",
+            "schema": {"type": "string", "enum": ["1"]}
+          },
+          {
             "name": "couple",
             "in": "query",
             "required": true,
@@ -590,6 +596,11 @@
               "$ref": "#/components/schemas/Status"
             }
           },
+          "occasions": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {"enum": ["mine_birthday", "partner_birthday", "anniversary", "valentine"]}
+          },
           "server_time": {
             "type": "string",
             "format": "date-time"
@@ -729,6 +740,9 @@
               "Thinking of you",
               "Could use a hug",
               "A little busy",
+              "Miss you",
+              "Happy",
+              "Busy",
               ""
             ]
           }

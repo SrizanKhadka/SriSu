@@ -1,4 +1,6 @@
 from datetime import timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import permissions, serializers, viewsets
@@ -8,11 +10,11 @@ from rest_framework.response import Response
 from social.api.couple_profile_serializers import StrictSerializer
 from social.api.moment_views import PrivateResponseMixin
 from social.api.plans import PlanThrottle
-from social.models import CoupleStatus
+from social.models import CoupleQuestionDay, CoupleStatus
 from social.services.moment_publication import current_couple
 from social.services.plans import PlanConflict
 
-STATUSES = ("Feeling cosy", "Thinking of you", "Could use a hug", "A little busy", "")
+STATUSES = ("Feeling cosy", "Thinking of you", "Could use a hug", "A little busy", "Miss you", "Happy", "Busy", "")
 
 
 class StatusInput(StrictSerializer):
@@ -28,6 +30,39 @@ def data(status):
         "expires_at": status.expires_at if active else None, "revision": status.revision}
 
 
+def annual_event(value, today):
+    if not value or value.year >= today.year:
+        return False
+    # Celebrate February 29 on the last day of February in non-leap years.
+    try:
+        return value.replace(year=today.year) == today
+    except ValueError:
+        return value.replace(year=today.year, day=28) == today
+
+
+def home_occasions(couple, members, viewer_id, now):
+    """Return only today's flags to a current member, never DOBs or ages."""
+    zone = CoupleQuestionDay.objects.filter(
+        couple=couple, audience_membership_ids=[m.pk for m in members]
+    ).values_list("time_zone", flat=True).first()
+    try:
+        today = now.astimezone(ZoneInfo(zone or "UTC")).date()
+    except (ValueError, ZoneInfoNotFoundError):
+        today = now.date()
+    birthdays = dict(get_user_model().objects.filter(
+        pk__in=[m.user_id for m in members]
+    ).values_list("pk", "dob"))
+    events = []
+    for member in members:
+        if annual_event(birthdays.get(member.user_id), today):
+            events.append("mine_birthday" if member.user_id == viewer_id else "partner_birthday")
+    if annual_event(couple.anniversary_date, today):
+        events.append("anniversary")
+    if (today.month, today.day) == (2, 14):
+        events.append("valentine")
+    return events
+
+
 class CoupleStatusView(PrivateResponseMixin, viewsets.GenericViewSet):
     permission_classes = [permissions.IsAuthenticated]
     parser_classes = [JSONParser]
@@ -37,7 +72,11 @@ class CoupleStatusView(PrivateResponseMixin, viewsets.GenericViewSet):
         couple_id = serializers.IntegerField(min_value=1).run_validation(request.query_params.get("couple"))
         couple, members = current_couple(request.user, couple_id)
         rows = CoupleStatus.objects.filter(couple=couple, audience_membership_ids=[m.pk for m in members])
-        return Response({"data": {"couple": couple.pk, "items": [data(s) for s in rows], "server_time": timezone.now()}})
+        now = timezone.now()
+        snapshot = {"couple": couple.pk, "items": [data(s) for s in rows], "server_time": now}
+        if request.query_params.get("occasions") == "1":
+            snapshot["occasions"] = home_occasions(couple, members, request.user.pk, now)
+        return Response({"data": snapshot})
 
     @action(detail=False, methods=["put"], url_path="mine")
     def mine(self, request):
