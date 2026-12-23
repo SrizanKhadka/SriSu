@@ -21,7 +21,7 @@ FALLBACKS = {
     "plan.created": ("Plan invitation", "Your partner invited you to a plan."),
     "plan.responded": ("Plan response", "Your partner responded to your plan."),
     "plan.cancelled": ("Plan cancelled", "Your partner cancelled a plan."),
-    "spark.started": ("A question for you", "Your partner started a question for you both."),
+    "spark.started": ("A Duet for you", "Your partner started a Duet for you both."),
     "spark.revealed": ("Answers ready", "You have both answered. Your answers are ready to reveal."),
     "spark.submitted": ("Your turn to answer", "Your partner answered. Add yours to reveal both answers."),
     "challenge.invited": ("Challenge invitation", "Your partner invited you to a challenge."),
@@ -113,7 +113,7 @@ def display_copy(event, user, *, aliases=None):
     elif kind.startswith("spark."):
         from social.models import SparkSession
         spark = SparkSession.objects.get(pk=event.resource)
-        result.update(title={"spark.started": f"{actor} has a question for you", "spark.submitted": f"{actor} answered — your turn",
+        result.update(title={"spark.started": f"{actor} started a Duet", "spark.submitted": f"{actor} answered — your turn",
             "spark.revealed": "Your answers are ready"}[kind], body=spark.question)
     elif kind.startswith("challenge."):
         from social.models import CoupleChallenge

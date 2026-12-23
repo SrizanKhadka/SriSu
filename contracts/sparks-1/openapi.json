@@ -33,7 +33,20 @@
           "409": {
             "description": "State conflict; refresh"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "duets",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            },
+            "description": "Return extended decks and the current member’s opt-in state when paired."
+          }
+        ]
       }
     },
     "/api/social/sparks/": {
@@ -324,6 +337,49 @@
     },
     "/api/social/sparks/daily/": {
       "$ref": "../home-1/openapi.json#/paths/~1api~1social~1sparks~1daily~1"
+    },
+    "/api/social/sparks/intimacy/": {
+      "put": {
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authorized original-couple response. Private, no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DuetAccessResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Expired or missing session"
+          },
+          "404": {
+            "description": "Unavailable or unrelated audience"
+          },
+          "409": {
+            "description": "State conflict; refresh"
+          },
+          "400": {
+            "description": "Invalid preference"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DuetPreference"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -380,11 +436,21 @@
               "deep",
               "memories",
               "playful",
-              "future"
+              "future",
+              "romance",
+              "intimacy"
             ]
           },
           "text": {
             "type": "string"
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3,
+            "description": "Ordered picks. An empty list means text only. A single @members entry means use the returned membership order."
           }
         },
         "required": [
@@ -591,7 +657,7 @@
               "$ref": "#/components/schemas/Deck"
             },
             "minItems": 4,
-            "maxItems": 4
+            "maxItems": 6
           },
           "active": {
             "anyOf": [
@@ -612,6 +678,9 @@
           },
           "unavailable": {
             "type": "string"
+          },
+          "intimacy": {
+            "$ref": "#/components/schemas/DuetAccess"
           }
         },
         "required": [
@@ -636,6 +705,11 @@
           },
           "question_id": {
             "type": "string"
+          },
+          "replace_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Explicitly confirmed open round to skip atomically before starting."
           }
         },
         "required": [
@@ -732,6 +806,55 @@
             }
           }
         }
+      },
+      "DuetAccess": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "eligible": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "available": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "eligible",
+          "enabled",
+          "available"
+        ]
+      },
+      "DuetPreference": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "couple": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "couple",
+          "enabled"
+        ]
+      },
+      "DuetAccessResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/DuetAccess"
+          }
+        },
+        "required": [
+          "data"
+        ]
       }
     }
   }
