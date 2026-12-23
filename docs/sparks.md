@@ -1,4 +1,38 @@
 # Sparks — sparks-1
+## Duets with Lovebirds
+
+Local implementation based on frontend `56fb00dc` and backend `ada20e7` on
+`dev-core-architecture`. The approved Lovebirds demo supersedes the older Questions
+composition on Figma page `1:6` (board `251:5421`, frame `251:5423`). Keep the
+`sparks-1` IDs, event types, encrypted envelope and recovery paths stable.
+
+- Deploy the server first. Apply `python manage.py migrate` including
+  `social.0027_duet_opt_in`, then restart the API before installing the app.
+  The existing Home and legacy clients retain the original four decks.
+  `GET /api/social/sparks/home/?duets=1` returns optional choices, Playful,
+  Memories, Romance, Deep and Future. Daily assignment interleaves public moods.
+  The original 25 prompts stay available. Older clients can answer with text.
+- One open round per couple. A preview never starts a round. Confirming a switch
+  passes the open round's UUID as `replace_id` on start. Skip and create share a
+  transaction. A stale or unauthorized request cannot replace a different round.
+- Picks and optional notes use the same 2,000-character encrypted answer. An
+  ordinal at the start of the text identifies a choice. For `@members` it refers
+  to the original membership order. The visible label can use a nickname.
+  Guesses stay in protected local storage, scoped to account and round.
+  Chat follow-ups use a prompt ID and require explicit sending. Add to chat is
+  an explicit action available to the creator for ordinary prompts.
+- `PUT /api/social/sparks/intimacy/` accepts `couple` and `enabled`. Each member
+  chooses independently. Both profile birth dates must indicate 18 or over.
+  This uses reported dates, with no external age verification. Both opt-ins must
+  match the current membership pair. Only the caller's eligibility, choice and
+  joint availability are returned. No partner approval requests are sent.
+- Intimacy requires a deliberate mood choice. Search, surprise, automatic daily
+  selection, push and chat cards exclude these prompts. A manually chosen
+  private round has a generic Home label. Withdrawal discards unopened replies
+  and hides past private rounds until both opt in again. It cannot erase existing
+  device copies or backups. This retention policy and age gate need review before
+  rollout. No live partner data is needed for the automated checks.
+
 
 Implementation 2026-10-23; recovery added 2026-10-24. Frontend base `ee9742becd54bd1c30ad76e04e482085662d497b`
 on `dev-core-architecture`; backend base `ace26f623db19858bce62392c9a905cb81d8ffb1`

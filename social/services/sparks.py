@@ -4,6 +4,7 @@ No answer plaintext, room keys, or access tokens enter this service. Django is
 trusted for release timing, not answer confidentiality (see docs/sparks.md).
 """
 from django.db import transaction
+from social.services import duets
 from django.http import Http404
 from django.utils import timezone
 from rest_framework.exceptions import APIException
@@ -49,13 +50,15 @@ DECKS = [
 CATALOGUE = [{"id": key, "name": name, "subtitle": subtitle,
     "questions": [{"id": f"{key}-{i + 1}-v1", "deck": key, "text": text} for i, text in enumerate(questions)]}
     for key, name, subtitle, questions in DECKS]
-QUESTIONS = {q["id"]: q for deck in CATALOGUE for q in deck["questions"]}
+DUETS = duets.catalogue(CATALOGUE)
+QUESTIONS = {q["id"]: q for deck in DUETS for q in deck["questions"]}
+ROTATION = duets.rotation(DUETS)
 
 
 class SparkConflict(APIException):
     status_code = 409
     default_code = "spark_changed"
-    default_detail = "This Spark changed. Refresh to continue."
+    default_detail = "This Duet changed. Refresh to continue."
 
 
 def room_for(couple, members):
@@ -65,7 +68,7 @@ def room_for(couple, members):
     if (not room or not mapping or not mapping.matrix_room_id or len(identities) != 2 or not all(i.matrix_user_id for i in identities) or
             {room.user_one_id, room.user_two_id} != {m.user_id for m in members} or
             set(mapping.member_matrix_localparts) != {i.matrix_localpart for i in identities}):
-        raise SparkConflict("Secure chat is getting ready. Open chat, then try Sparks again.")
+        raise SparkConflict("Secure chat is getting ready. Open chat, then try Duets again.")
     return room, mapping, {i.user_id: i.matrix_user_id for i in identities}
 
 
@@ -80,19 +83,28 @@ def session_for(user, spark_id, *, lock=False):
     room, mapping, identities = room_for(couple, members)
     if str(room.pk) != str(spark.room_id) or mapping.membership_epoch != spark.membership_epoch or mapping.matrix_room_id != spark.matrix_room_id:
         raise Http404
+    if spark.deck == duets.PRIVATE and not duets.status(user, members)["available"]:
+        raise Http404
     return spark, identities
 
 
 @transaction.atomic
-def start(user, request_id, couple_id, question_id, *, automatic=False):
+def start(user, request_id, couple_id, question_id, *, automatic=False, replace_id=None):
     couple, members = current_couple(user, couple_id, lock=True)
     room, mapping, _ = room_for(couple, members)
+    if QUESTIONS[question_id]["deck"] == duets.PRIVATE and (automatic or not duets.status(user, members)["available"]):
+        raise Http404
     existing = SparkSession.objects.filter(pk=request_id).first()
     if existing:
         spark, _ = session_for(user, request_id)
         if spark.creator_id != user.pk or spark.couple_id != couple_id or spark.question_id != question_id:
-            raise SparkConflict("This request was already used for a different Spark.")
+            raise SparkConflict("This request was already used for a different Duet.")
         return spark, False
+    if replace_id:
+        previous, _ = session_for(user, replace_id, lock=True)
+        if previous.couple_id != couple.pk or previous.state != "open":
+            raise SparkConflict("This Duet changed. Open it again before switching.")
+        skip(user, previous.pk)
     # Old audiences can never resume or reveal an earlier relationship's answer.
     for stale in SparkSession.objects.filter(couple=couple, state="open"):
         if (stale.audience_membership_ids != [m.pk for m in members] or stale.matrix_room_id != mapping.matrix_room_id or stale.membership_epoch != mapping.membership_epoch):
@@ -100,13 +112,13 @@ def start(user, request_id, couple_id, question_id, *, automatic=False):
             stale.state = "skipped"
             stale.save(update_fields=["state"])
         else:
-            raise SparkConflict("You already have a Spark together. Finish or skip it before starting another.")
+            raise SparkConflict("You already have a Duet together. Finish or skip it before starting another.")
     question = QUESTIONS[question_id]
     spark = SparkSession.objects.create(id=request_id, couple=couple, creator=user,
         audience_membership_ids=[m.pk for m in members], audience_user_ids=[m.user_id for m in members],
         room_id=room.pk, matrix_room_id=mapping.matrix_room_id, membership_epoch=mapping.membership_epoch,
         question_id=question_id, question=question["text"], deck=question["deck"], assigned_automatically=automatic)
-    if not automatic:
+    if not automatic and spark.deck != duets.PRIVATE:
         from notifications.services import partner_event
         partner_event("spark.started", user, couple, spark.pk, spark.pk)
     return spark, True
@@ -116,7 +128,7 @@ def start(user, request_id, couple_id, question_id, *, automatic=False):
 def submit(user, spark_id, envelope):
     spark, identities = session_for(user, spark_id, lock=True)
     if spark.state == "skipped":
-        raise SparkConflict("This Spark was skipped. Your answer has not been revealed.")
+        raise SparkConflict("This Duet was skipped. Your answer has not been revealed.")
     existing = spark.answers.filter(author=user).first()
     if existing:
         if existing.envelope != envelope:
@@ -131,6 +143,8 @@ def submit(user, spark_id, envelope):
         spark.revealed_at = timezone.now()
         spark.finished_at = spark.revealed_at
     spark.save(update_fields=["revision", "state", "revealed_at", "finished_at"])
+    if spark.deck == duets.PRIVATE:
+        return spark
     if spark.state == "revealed":
         from notifications.services import partner_event
         partner_event("spark.revealed", user, spark.couple, spark.pk, spark.pk)
@@ -144,7 +158,7 @@ def submit(user, spark_id, envelope):
 def skip(user, spark_id):
     spark, _ = session_for(user, spark_id, lock=True)
     if spark.state == "revealed":
-        raise SparkConflict("Both answers are already open. This Spark cannot be withdrawn.")
+        raise SparkConflict("Both answers are already open. This Duet cannot be withdrawn.")
     if spark.state != "skipped":
         spark.answers.all().delete()
         spark.state = "skipped"
@@ -187,6 +201,9 @@ def daily(user, couple_id, time_zone):
     rows = SparkSession.objects.filter(couple=couple, audience_membership_ids=audience,
         audience_user_ids=[m.user_id for m in members], matrix_room_id=mapping.matrix_room_id,
         membership_epoch=mapping.membership_epoch)
+    if rows.filter(deck=duets.PRIVATE).exists() and not duets.status(user, members)["available"]:
+        duets.withdraw_open(couple)
+        rows = rows.exclude(deck=duets.PRIVATE)
     selected = rows.filter(state="open").first()
     if selected is None:
         # A carried/manual question finished today consumes today's opportunity.
@@ -194,21 +211,23 @@ def daily(user, couple_id, time_zone):
         completed = (last.finished_at or last.revealed_at or last.created_at) if last else None
         if completed and completed.astimezone(ZoneInfo(schedule.time_zone)).date() >= today:
             selected = last
-        elif schedule.day and schedule.day >= today and schedule.spark_id:
+        elif schedule.day and schedule.day >= today and schedule.spark_id and rows.filter(pk=schedule.spark_id).exists():
             selected = rows.filter(pk=schedule.spark_id).first()
     if selected is None:
         # Rotate by least recently used question, with catalogue order as a stable tie-break.
         from django.db.models import Max
-        latest = dict(rows.filter(question_id__in=QUESTIONS).order_by().values("question_id")
+        latest = dict(rows.filter(question_id__in=ROTATION).order_by().values("question_id")
             .annotate(last=Max("created_at")).values_list("question_id", "last"))
-        qid = next((key for key in QUESTIONS if key not in latest), None)
+        qid = next((key for key in ROTATION if key not in latest), None)
         if qid is None:
-            qid = min(QUESTIONS, key=lambda key: latest[key])
+            qid = min(ROTATION, key=lambda key: latest[key])
         selected, _ = start(user, uuid4(), couple.pk, qid, automatic=True)
     schedule.day = today
     schedule.spark = selected
     schedule.save()
     value = data(user, selected)
+    if selected.deck == duets.PRIVATE:
+        value["question"] = "A private Duet"
     value["answers"] = []
     partner_answered = selected.answers.exclude(author=user).values_list("submitted_at", flat=True).first()
     partner_sent = selected.created_at if selected.creator_id != user.pk and not selected.assigned_automatically else None

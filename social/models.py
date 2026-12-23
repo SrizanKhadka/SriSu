@@ -549,6 +549,12 @@ class UserPreferenceModel(models.Model):
         return self.user.full_name or self.user.phone_number
 
 
+class DuetOptIn(models.Model):
+    """Both memberships must still be the ones present at opt-in."""
+    member = models.OneToOneField(CoupleMembershipModel, on_delete=models.CASCADE, primary_key=True)
+    partner_id = models.PositiveBigIntegerField()
+
+
 class SparkSession(models.Model):
     """Mutual-reveal gate. Answers contain only client-produced Matrix ciphertext."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

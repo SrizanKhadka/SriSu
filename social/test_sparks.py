@@ -38,12 +38,96 @@ class SparkTests(APITestCase):
     def get(self, spark):
         return self.client.get(f"/api/social/sparks/{spark['id']}/")
 
+    def opt(self, user, enable=True, status=200):
+        self.client.force_authenticate(user)
+        r = self.client.put("/api/social/sparks/intimacy/", {"couple": self.couple.pk, "enabled": enable}, format="json")
+        self.assertEqual(r.status_code, status, r.data)
+        return r.data.get("data")
+
+    def adults(self):
+        from datetime import date
+        for user in [self.one, self.two]:
+            user.dob = date(1997, 1, 1)
+            user.save(update_fields=["dob"])
+
+    def enhanced(self):
+        return self.client.get("/api/social/sparks/home/?duets=1").data["data"]
+
+    def test_duet_rotation_and_atomic_replace(self):
+        from social.services.sparks import QUESTIONS, ROTATION
+        self.assertEqual([q["id"] for q in self.enhanced()["decks"]], ["playful", "memories", "romance", "deep", "future"])
+        self.assertEqual(self.enhanced()["decks"][0]["questions"][0]["choices"], ["@members"])
+        self.assertNotIn("intimacy", [QUESTIONS[k]["deck"] for k in ROTATION])
+        self.assertEqual(len(set(QUESTIONS[k]["deck"] for k in ROTATION[:5])), 5)
+        spark = self.start()
+        self.answer(spark)
+        req = {"request_id": str(uuid4()), "couple": self.couple.pk, "replace_id": spark["id"], "question_id": "romance-1-v2"}
+        for code in (201, 200):
+            self.assertEqual(self.client.post("/api/social/sparks/", req, format="json").status_code, code)
+        self.assertFalse(SparkAnswer.objects.exists())
+        self.assertEqual(self.get(spark).data["data"]["state"], "skipped")
+        req["request_id"] = str(uuid4())
+        self.assertEqual(self.client.post("/api/social/sparks/", req, format="json").status_code, 409)
+        self.assertEqual(SparkSession.objects.filter(state="open").count(), 1)
+
+    def test_private_duet_age_gate_and_withdrawal(self):
+        self.opt(self.one, status=404)
+        self.two.dob = timezone.localdate()
+        self.two.save(update_fields=["dob"])
+        self.opt(self.two, status=404)
+        self.adults()
+        self.opt(self.other, status=404)
+        self.assertFalse(self.opt(self.one)["available"])
+        self.start(question="intimacy-1-v2", status=404)
+        self.client.force_authenticate(self.two)
+        self.assertFalse(self.enhanced()["intimacy"]["enabled"])
+        self.assertTrue(self.opt(self.two)["available"])
+        self.assertEqual(len(self.enhanced()["decks"]), 6)
+        with patch("notifications.services.partner_event") as send:
+            spark = self.start(question="intimacy-1-v2")
+            self.answer(spark)
+            send.assert_not_called()
+        self.assertNotIn(spark["question"], str(self.client.get("/api/social/sparks/home/").data))
+        daily = self.client.post("/api/social/sparks/daily/", {"couple":self.couple.pk, "time_zone":"UTC"}, format="json")
+        self.assertEqual(daily.data["data"]["session"]["question"], "A private Duet")
+        self.assertEqual(self.client.put("/api/social/sparks/"+spark["id"]+"/card/", {"event_id":"$private"}, format="json").status_code,404)
+        self.opt(self.one, False)
+        self.assertEqual(self.get(spark).status_code, 404)
+        self.assertEqual(SparkSession.objects.get(pk=spark["id"]).state, "skipped")
+        self.assertFalse(SparkAnswer.objects.exists())
+        self.client.force_authenticate(self.two)
+        self.assertEqual(self.get(spark).status_code, 404)
+        self.answer(spark,status=404)
+        self.assertIsNone(self.enhanced()["active"])
+
+    def test_private_reveal_and_history_require_current_opt_ins(self):
+        self.adults()
+        self.opt(self.one)
+        self.opt(self.two)
+        with patch("notifications.services.partner_event") as send:
+            session = self.start(question="intimacy-2-v2")
+            self.answer(session)
+            self.client.force_authenticate(self.one)
+            self.assertEqual(self.get(session).data["data"]["answers"], [])
+            self.assertEqual(len(self.answer(session,"B")["answers"]),2)
+            send.assert_not_called()
+        self.opt(self.one, False)
+        self.client.force_authenticate(self.two)
+        self.assertEqual(self.get(session).status_code,404)
+        self.assertEqual(self.client.get("/api/social/sparks/history/").data["data"]["ids"],[])
+        self.assertEqual(self.enhanced()["recent"],[])
+        self.assertEqual(len(self.enhanced()["decks"]),5)
+        self.opt(self.one)
+        self.assertEqual(len(self.get(session).data["data"]["answers"]),2)
+
+
+
     def test_responses_match_versioned_contract(self):
         import json
         from pathlib import Path
         from jsonschema import Draft202012Validator
         contract = json.loads((Path(__file__).resolve().parents[1] / "contracts/sparks-1/openapi.json").read_text())
-        for suffix, schema in [("home/", "HomeResponse")]:
+        for suffix, schema in [("home/", "HomeResponse"), ("home/?duets=1", "HomeResponse")]:
             response = self.client.get("/api/social/sparks/" + suffix)
             Draft202012Validator(contract | {"$ref": "#/components/schemas/" + schema}).validate(response.json())
         spark = self.start()
