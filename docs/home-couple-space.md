@@ -46,6 +46,15 @@ partner sent a question. Allocation does not publish a chat card or send a push.
 ## Status and shared ideas
 
 `GET /api/social/couple-status/` returns current-audience statuses and server time.
+The optional query `occasions=1` adds a list of viewer-relative flags
+(`mine_birthday`, `partner_birthday`, `anniversary`, `valentine`). The unqualified
+response is unchanged. Only active, unblocked members may access the response.
+Use the daily question timezone for this membership or UTC until assignment.
+February 29 falls on February 28 in non-leap years. A starting date only becomes
+an anniversary in later years. No date of birth, age or year is returned. The
+partner can infer the birthday when its decoration appears. No new push or
+persistent event is created. Deploy this update before clients use the new
+Miss you, Happy and Busy presets. No migrations are needed for these additions.
 `PUT /api/social/couple-status/mine/` accepts an allowed preset/clear, request ID
 and expected revision. Only the author can write their status. Text expires after
 24 hours; retrying the same write does not extend that expiry. Expired text is

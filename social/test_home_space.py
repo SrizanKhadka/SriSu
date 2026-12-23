@@ -54,6 +54,45 @@ class HomeSpaceTests(APITestCase):
         self.assertIsNotNone(answered['partner_activity_at'])
         self.assertEqual(answered['session']['answers'], [])
 
+    def test_occasions_are_private_relative_to_the_viewer_and_use_the_shared_day(self):
+        self.daily()
+        self.two.dob = datetime(1996, 2, 14).date()
+        self.two.save(update_fields=["dob"])
+        self.couple.anniversary_date = datetime(2022, 2, 14).date()
+        self.couple.save(update_fields=["anniversary_date"])
+        url = "/api/social/couple-status/"
+        args = {"couple": self.couple.pk}
+        self.assertNotIn("occasions", self.client.get(url, args).data["data"])
+        args["occasions"] = "1"
+        with patch("social.api.couple_status.timezone.now", return_value=datetime(2026, 2, 13, 19, tzinfo=tz.utc)):
+            for user, flag in [(self.one, "partner_birthday"), (self.two, "mine_birthday")]:
+                self.client.force_authenticate(user)
+                response = self.client.get(url, args)
+                self.assertIn("no-store", response["Cache-Control"])
+                self.assertEqual(response.data["data"]["occasions"], [flag, "anniversary", "valentine"])
+                self.assertNotIn(b"1996", response.content)
+            self.client.force_authenticate(self.other)
+            self.assertEqual(self.client.get(url, args).status_code, 404)
+
+    def test_between_us_presets(self):
+        for revision, text in enumerate(("Miss you", "Happy", "Busy")):
+            result = self.client.put("/api/social/couple-status/mine/", {
+                "couple": self.couple.pk, "request_id": str(uuid4()),
+                "expected_revision": revision, "text": text,
+            }, format="json")
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.data["data"]["text"], text)
+
+    def test_february_29_and_first_year(self):
+        from datetime import date
+        from social.api.couple_status import annual_event
+        start = date(2024, 2, 29)
+        self.assertFalse(annual_event(start, start))
+        self.assertTrue(annual_event(start, date(2025, 2, 28)))
+        self.assertFalse(annual_event(start, date(2028, 2, 28)))
+        self.assertTrue(annual_event(start, date(2028, 2, 29)))
+        self.assertFalse(annual_event(None, start))
+
     def test_daily_is_shared_no_ciphertext_no_publication_and_saved_zone(self):
         one = self.daily()
         self.client.force_authenticate(self.two)

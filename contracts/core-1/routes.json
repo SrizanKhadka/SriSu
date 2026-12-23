@@ -435,7 +435,8 @@
       "method": "GET",
       "path": "/api/social/couple-status/",
       "query": [
-        "couple"
+        "couple",
+        "occasions"
       ],
       "public": false
     },
