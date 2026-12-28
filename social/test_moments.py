@@ -78,6 +78,31 @@ class MomentAPITests(APITestCase):
         self.assertEqual(self.client.patch(self.detail(moment), {"caption": "Changed"}, format="json").status_code, 200)
         self.assertEqual(self.client.delete(self.detail(moment)).status_code, 200)
 
+    def test_preview_is_bounded_private_and_does_not_mark_seen(self):
+        data = BytesIO()
+        Image.new("RGB", (1440, 960), "red").save(data, "JPEG")
+        upload = SimpleUploadedFile("view.jpg", data.getvalue(), content_type="image/jpeg")
+        moment = self.create(visibility="private", photos=[upload])
+        photo = moment["photos"][0]
+        url = photo["preview_url"]
+        self.client.force_authenticate(self.partner)
+        preview = self.client.get(url)
+        self.assertEqual(preview.status_code, 200)
+        self.assertIn("no-store", preview["Cache-Control"])
+        self.assertEqual(preview["Content-Type"], "image/jpeg")
+        with Image.open(BytesIO(b"".join(preview.streaming_content))) as frame:
+            self.assertEqual(frame.size, (480, 320))
+        original = self.client.get(photo["image"])
+        with Image.open(BytesIO(b"".join(original.streaming_content))) as frame:
+            self.assertEqual(frame.size, (1440, 960))
+        from social.models import CoupleMomentViewModel
+        self.assertFalse(CoupleMomentViewModel.objects.filter(moment_id=moment["id"]).exists())
+        self.client.force_authenticate(self.other)
+        self.assertIn(self.client.get(url).status_code, (403, 404))
+        self.client.force_authenticate(self.partner)
+        CoupleMomentModel.objects.filter(pk=moment["id"]).update(expires_at=timezone.now()-timedelta(seconds=1))
+        self.assertIn(self.client.get(url).status_code, (404, 410))
+
     def test_foreign_couple_and_inactive_couple_cannot_create(self):
         self.client.force_authenticate(self.other)
         self.assertEqual(self.client.post(self.url, {"couple": self.couple.pk, "caption": "No"}, format="json").status_code, 403)
