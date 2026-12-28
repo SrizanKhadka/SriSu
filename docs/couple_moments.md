@@ -498,3 +498,17 @@ migration beyond the original video feature's `social.0024_moment_video`.
 Companion PRs are backend #45 and frontend SriZan12/SriSu#36; target both at
 `dev-core-architecture`. Rebuild web/worker images and run the video worker for
 clients using these APIs; merging source does not deploy the other laptop.
+
+## Afterlight previews
+
+Published Moment photo entries include an additive `preview_url` derived
+from their existing authenticated photo URL. GET with `?preview=1` uses
+the same active Moment, audience and photo membership checks and returns
+a private, no-store JPEG bounded to 480 pixels on its longest edge. The
+input is the published image or video poster, never the draft. The server
+does not copy EXIF metadata to the preview or write a view receipt for it.
+Original media GET and explicit view acknowledgement are unchanged.
+
+No data migration, additional storage or worker is required. Deploy this
+API first to enable the new filmstrip images. Older clients can ignore
+the new URL. Frontend starting revision 6083d410, backend 9453e8c4.
