@@ -1,3 +1,6 @@
+from io import BytesIO
+
+from PIL import Image, ImageOps
 from django.db import transaction
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
@@ -255,8 +258,19 @@ class CoupleMomentView(PrivateResponseMixin, ModelViewSet):
             raise Http404
         photo = get_object_or_404(moment.photos, pk=photo_id)
         try:
-            response = FileResponse(photo.image.open("rb"), content_type="application/octet-stream")
-        except FileNotFoundError:
+            if request.query_params.get("preview") == "1":
+                # Only the published crop or poster. Never open an original draft or video.
+                preview = BytesIO()
+                with photo.image.open("rb") as source, Image.open(source) as image:
+                    image.thumbnail((480, 480), Image.Resampling.LANCZOS)
+                    frame = ImageOps.exif_transpose(image).convert("RGB")
+                    frame.info.clear()
+                    frame.save(preview, "JPEG", quality=80)
+                preview.seek(0)
+                response = FileResponse(preview, content_type="image/jpeg")
+            else:
+                response = FileResponse(photo.image.open("rb"), content_type="application/octet-stream")
+        except (FileNotFoundError, Image.UnidentifiedImageError):
             raise Http404
         response["Cache-Control"] = "private, no-store"
         response["X-Content-Type-Options"] = "nosniff"
