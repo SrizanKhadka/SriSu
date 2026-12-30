@@ -8,10 +8,16 @@ from rest_framework.throttling import UserRateThrottle
 from social.api.couple_profile_serializers import StrictSerializer
 from social.api.moment_views import PrivateResponseMixin
 from social.models import CoupleMembershipModel, SparkSession
-from social.services import sparks
+from social.services import sparks, duets
+
+
+class PreferenceInput(StrictSerializer):
+    couple = serializers.IntegerField(min_value=1)
+    enabled = serializers.BooleanField()
 
 
 class StartInput(StrictSerializer):
+    replace_id = serializers.UUIDField(required=False)
     request_id = serializers.UUIDField()
     couple = serializers.IntegerField(min_value=1)
     question_id = serializers.ChoiceField(choices=list(sparks.QUESTIONS))
@@ -70,29 +76,49 @@ class SparkView(PrivateResponseMixin, viewsets.GenericViewSet):
         value.is_valid(raise_exception=True)
         return Response({"data": sparks.daily(request.user, value.validated_data["couple"], value.validated_data["time_zone"])})
 
+    @action(detail=False, methods=["put"])
+    @transaction.atomic
+    def intimacy(self, request):
+        value = PreferenceInput(data=request.data)
+        value.is_valid(raise_exception=True)
+        couple, members = sparks.current_couple(request.user, value.validated_data["couple"], lock=True)
+        return Response({"data": duets.preference(request.user, couple, members, value.validated_data["enabled"])})
+
     @action(detail=False, methods=["get"])
     def home(self, request):
         membership = CoupleMembershipModel.objects.filter(user=request.user, ended_at__isnull=True).first()
         result = {"decks": sparks.CATALOGUE, "couple": None, "members": [], "recent": [], "active": None}
+        enhanced = request.query_params.get("duets") == "1"
+        if enhanced:
+            result["decks"] = [deck for deck in sparks.DUETS if deck["id"] != duets.PRIVATE]
         if not membership:
             return Response({"data": result})
         try:
             couple, members = sparks.current_couple(request.user, membership.couple_id)
         except Http404:
             return Response({"data": result})
+        access = duets.status(request.user, members)
+        if enhanced:
+            result["intimacy"] = access
+            if access["available"]:
+                result["decks"] = sparks.DUETS
         result["couple"] = couple.pk
-        result["members"] = [{"id": m.user_id, "name": m.user.full_name or "Your partner",
+        result["members"] = [{"id": m.user_id, "name": (membership.partner_nickname if m.user_id != request.user.pk else "") or m.user.full_name or "Your partner",
             "photo": request.build_absolute_uri(m.user.profile_photo.url) if m.user.profile_photo else None} for m in members]
         try:
             room, mapping, _ = sparks.room_for(couple, members)
         except sparks.SparkConflict:
-            result["unavailable"] = "Secure chat is getting ready. Open chat, then try Sparks again."
+            result["unavailable"] = "Secure chat is getting ready. Open chat, then try Duets again."
             return Response({"data": result})
         items = SparkSession.objects.filter(couple=couple, audience_membership_ids=[m.pk for m in members],
             audience_user_ids=[m.user_id for m in members], matrix_room_id=mapping.matrix_room_id,
             membership_epoch=mapping.membership_epoch).prefetch_related("answers").order_by("-created_at")
+        if not access["available"]:
+            items = items.exclude(deck=duets.PRIVATE)
         for spark in items[:30]:
             value = sparks.data(request.user, spark)
+            if spark.deck == duets.PRIVATE:
+                value["question"] = "A private Duet"
             value["answers"] = []  # Home/history never need answer ciphertext.
             if spark.state == "open":
                 result["active"] = value
@@ -116,6 +142,8 @@ class SparkView(PrivateResponseMixin, viewsets.GenericViewSet):
             audience_membership_ids=[m.pk for m in members], audience_user_ids=[m.user_id for m in members],
             matrix_room_id=mapping.matrix_room_id, membership_epoch=mapping.membership_epoch,
         ).exclude(state="skipped").order_by("id")
+        if not duets.status(request.user, members)["available"]:
+            items = items.exclude(deck=duets.PRIVATE)
         after = request.query_params.get("after")
         if after:
             items = items.filter(id__gt=serializers.UUIDField().run_validation(after))
@@ -127,7 +155,8 @@ class SparkView(PrivateResponseMixin, viewsets.GenericViewSet):
         value = StartInput(data=request.data)
         value.is_valid(raise_exception=True)
         spark, created = sparks.start(
-            request.user, value.validated_data["request_id"], value.validated_data["couple"], value.validated_data["question_id"])
+            request.user, value.validated_data["request_id"], value.validated_data["couple"], value.validated_data["question_id"],
+            replace_id=value.validated_data.get("replace_id"))
         return Response({"data": sparks.data(request.user, spark)}, status=201 if created else 200)
 
     def retrieve(self, request, pk=None):
@@ -158,7 +187,7 @@ class SparkView(PrivateResponseMixin, viewsets.GenericViewSet):
         value.is_valid(raise_exception=True)
         with transaction.atomic():
             spark, _ = sparks.session_for(request.user, pk, lock=True)
-            if spark.creator_id != request.user.pk:
+            if spark.deck == duets.PRIVATE or spark.creator_id != request.user.pk:
                 raise Http404
             if not spark.card_event_id:
                 spark.card_event_id = value.validated_data["event_id"]

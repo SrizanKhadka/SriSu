@@ -58,9 +58,11 @@ class ChallengeView(PrivateResponseMixin, viewsets.GenericViewSet):
         result["members"] = [{"id": m.user_id, "name": m.user.full_name or "Your partner",
             "photo": request.build_absolute_uri(m.user.profile_photo.url) if m.user.profile_photo else None} for m in members]
         current = challenges.eligible(couple, members).filter(state__in=challenges.LIVE).first()
-        result["current"] = challenges.data(current) if current else None
         completed = challenges.eligible(couple, members).filter(state="completed").order_by("-completed_at", "-id").first()
-        result["last_completed"] = challenges.data(completed) if completed else None
+        rows = {row.pk: row for row in (current, completed) if row}
+        serialized = dict(zip(rows, challenges.data_many(rows.values())))
+        result["current"] = serialized[current.pk] if current else None
+        result["last_completed"] = serialized[completed.pk] if completed else None
         return Response({"data": result})
 
     @action(detail=False, methods=["get"])
@@ -76,7 +78,7 @@ class ChallengeView(PrivateResponseMixin, viewsets.GenericViewSet):
                 raise Http404
             items = items.filter(Q(created_at__lt=anchor.created_at) | Q(created_at=anchor.created_at, pk__lt=anchor.pk))
         page = list(items[:21])
-        return Response({"data": {"items": [challenges.data(c) for c in page[:20]],
+        return Response({"data": {"items": challenges.data_many(page[:20]),
             "next": str(page[19].pk) if len(page) > 20 else None}})
 
     def create(self, request):

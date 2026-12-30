@@ -54,7 +54,7 @@ def visuals(event, user, copy):
         from social.models import SparkSession
         spark = SparkSession.objects.get(pk=event.resource)
         add(actor_name or "Your partner", True, person=True)
-        add(" answered your Spark.")
+        add(" answered your Duet.")
         if spark.state == "open" and not spark.answers.filter(author=user).exists():
             add(" Answer to see theirs.")
         elif spark.state == "revealed":

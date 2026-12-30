@@ -35,17 +35,21 @@ class MomentImageField(serializers.ImageField):
 class CoupleMomentPhotoSerializer(serializers.ModelSerializer):
     image = serializers.SerializerMethodField()
     preview_url = serializers.SerializerMethodField()
+    feed_url = serializers.SerializerMethodField()
     video = serializers.SerializerMethodField()
 
     class Meta:
         model = CoupleMomentPhotoModel
-        fields = ["id", "image", "order", "uploaded_at", "width", "height", "video", "preview_url"]
+        fields = ["id", "image", "order", "uploaded_at", "width", "height", "video", "preview_url", "feed_url"]
 
     def get_video(self, obj):
         if not obj.video_id:
             return None
         from social.services.moment_video import video_data
         return video_data(obj.video)
+
+    def get_feed_url(self, obj):
+        return self.get_image(obj) + "?preview=feed"
 
     def get_preview_url(self, obj):
         return self.get_image(obj) + "?preview=1"
@@ -71,6 +75,7 @@ class CoupleMomentSerializer(serializers.ModelSerializer):
     can_delete = serializers.SerializerMethodField()
     total_view_count = serializers.SerializerMethodField()
     creator = serializers.SerializerMethodField()
+    public_couple = serializers.SerializerMethodField()
     has_opened = serializers.SerializerMethodField()
     can_reply = serializers.SerializerMethodField()
     partner_seen_at = serializers.SerializerMethodField()
@@ -85,28 +90,43 @@ class CoupleMomentSerializer(serializers.ModelSerializer):
                   "location_name", "visibility", "tags", "partner_memory", "photos",
                   "created_at", "updated_at", "expires_at", "can_edit", "can_delete",
                   "replace_photos", "deleted_photo_ids", "total_view_count", "revision",
-                  "creator", "has_opened", "can_reply", "partner_seen_at", "reacted",
+                  "creator", "public_couple", "has_opened", "can_reply", "partner_seen_at", "reacted",
                   "partner_reacted", "published_at", "server_time"]
         read_only_fields = ["id", "created_by", "created_at", "updated_at", "expires_at", "revision"]
 
     def get_server_time(self, obj):
         return timezone.now().isoformat()
 
+    def _public_identity(self, obj):
+        request = self.context["request"]
+        from social.services.discovery_identity import identities
+        cache = self.context.get("public_moment_identities")
+        if cache is None:
+            # A paginated list may contain many couples. Resolve approval once
+            # for the page, not one identity query group per Moment.
+            rows = self.parent.instance if isinstance(self.parent, serializers.ListSerializer) else [obj]
+            cache = identities(request, {row.couple_id for row in rows})
+            self.context["public_moment_identities"] = cache
+        if obj.couple_id not in cache:
+            cache.update(identities(request, [obj.couple_id]))
+        return cache.get(obj.couple_id, {})
+
+    def get_public_couple(self, obj):
+        if obj.visibility != "public" or any(
+                m.user_id == self.context["request"].user.pk and m.pk in obj.audience_membership_ids
+                for m in obj.couple.memberships.all()):
+            return None
+        identity = self._public_identity(obj)
+        if not identity.get("display_name"):
+            return None
+        return {"display_name": identity["display_name"], "avatars": identity.get("avatars", [])[:2]}
+
     def get_creator(self, obj):
         request = self.context["request"]
         if not any(m.user_id == request.user.pk and m.pk in obj.audience_membership_ids
                    for m in obj.couple.memberships.all()):
-            from social.services.discovery_identity import identities
-            cache = self.context.get("public_moment_identities")
-            if cache is None:
-                # A paginated list may contain many couples. Resolve approval once
-                # for the page, not one identity query group per Moment.
-                rows = self.parent.instance if isinstance(self.parent, serializers.ListSerializer) else [obj]
-                cache = identities(request, {row.couple_id for row in rows})
-                self.context["public_moment_identities"] = cache
-            if obj.couple_id not in cache:
-                cache.update(identities(request, [obj.couple_id]))
-            person = next((p for p in cache.get(obj.couple_id, {}).get("members", [])
+            identity = self._public_identity(obj)
+            person = next((p for p in identity.get("members", [])
                            if p["id"] == obj.created_by_id), None)
             return {"id": obj.created_by_id, "name": person["name"] if person else "A SriSu member",
                     "photo_url": person.get("photo_url") if person else None}

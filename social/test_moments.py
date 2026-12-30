@@ -92,6 +92,11 @@ class MomentAPITests(APITestCase):
         self.assertEqual(preview["Content-Type"], "image/jpeg")
         with Image.open(BytesIO(b"".join(preview.streaming_content))) as frame:
             self.assertEqual(frame.size, (480, 320))
+        feed = self.client.get(photo["feed_url"])
+        self.assertEqual(feed.status_code, 200)
+        self.assertIn("no-store", feed["Cache-Control"])
+        with Image.open(BytesIO(b"".join(feed.streaming_content))) as frame:
+            self.assertEqual(frame.size, (1080, 720))
         original = self.client.get(photo["image"])
         with Image.open(BytesIO(b"".join(original.streaming_content))) as frame:
             self.assertEqual(frame.size, (1440, 960))
@@ -99,6 +104,7 @@ class MomentAPITests(APITestCase):
         self.assertFalse(CoupleMomentViewModel.objects.filter(moment_id=moment["id"]).exists())
         self.client.force_authenticate(self.other)
         self.assertIn(self.client.get(url).status_code, (403, 404))
+        self.assertIn(self.client.get(photo["feed_url"]).status_code, (403, 404))
         self.client.force_authenticate(self.partner)
         CoupleMomentModel.objects.filter(pk=moment["id"]).update(expires_at=timezone.now()-timedelta(seconds=1))
         self.assertIn(self.client.get(url).status_code, (404, 410))

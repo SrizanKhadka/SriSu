@@ -258,14 +258,16 @@ class CoupleMomentView(PrivateResponseMixin, ModelViewSet):
             raise Http404
         photo = get_object_or_404(moment.photos, pk=photo_id)
         try:
-            if request.query_params.get("preview") == "1":
+            variant = request.query_params.get("preview")
+            if variant in ("1", "feed"):
+                edge = 1080 if variant == "feed" else 480
                 # Only the published crop or poster. Never open an original draft or video.
                 preview = BytesIO()
                 with photo.image.open("rb") as source, Image.open(source) as image:
-                    image.thumbnail((480, 480), Image.Resampling.LANCZOS)
+                    image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
                     frame = ImageOps.exif_transpose(image).convert("RGB")
                     frame.info.clear()
-                    frame.save(preview, "JPEG", quality=80)
+                    frame.save(preview, "JPEG", quality=86 if variant == "feed" else 80)
                 preview.seek(0)
                 response = FileResponse(preview, content_type="image/jpeg")
             else:

@@ -23,6 +23,20 @@ resume, cancel. Writes are throttled at 120/hour per account. This is an additiv
 API; existing chat, Moments and Sparks contracts are unchanged. Mirrored schemas
 and catalogue live in `contracts/challenges-1` in both repositories.
 
+## In sync and Our trail
+
+The mobile redesign starts from frontend `6083d410` and backend `9453e8c`.
+The approved Challenges demo supersedes the older Home reference at Figma
+`193:108` for the activity screen. Lucky dip filters the existing versioned
+catalogue locally. Our trail uses Home and paginated history. Both endpoints
+reuse one room and mapping lookup per couple per request, after the original
+audience checks. No lookup survives the request.
+
+The song and drawing tools use the existing encrypted Matrix text and image
+outbox. They never upload personal notes or images to the challenge API.
+Sending does not confirm completion. There are no new fields, routes or
+migrations, and client and server may be released independently.
+
 ## Integrity and authorization
 
 Every read/write checks the current active, unblocked couple and exact original
