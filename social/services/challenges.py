@@ -133,14 +133,36 @@ def act(user, pk, request_id, action, expected_revision):
     return challenge
 
 
-def data(challenge):
+def _chat_context(couple_id):
     # Matrix availability affects the optional chat card, not the activity itself.
     from chat.models import ChatRoom, MatrixRoomMapping
-    room = ChatRoom.objects.filter(couple_id=challenge.couple_id).first()
+    room = ChatRoom.objects.filter(couple_id=couple_id).first()
     mapping = MatrixRoomMapping.objects.filter(chat_room=room, state="active", replacement_pending=False).first() if room else None
+    return {
+        "room_id": str(room.pk) if mapping else None,
+        "matrix_room_id": mapping.matrix_room_id if mapping else None,
+        "membership_epoch": mapping.membership_epoch if mapping else None,
+    }
+
+
+def data_many(rows):
+    # Rows already passed the original-audience check. Never cache across requests.
+    contexts = {}
+    result = []
+    for row in rows:
+        if row.couple_id not in contexts:
+            contexts[row.couple_id] = _chat_context(row.couple_id)
+        result.append(_serialize(row, contexts[row.couple_id]))
+    return result
+
+
+def data(challenge):
+    return _serialize(challenge, _chat_context(challenge.couple_id))
+
+
+def _serialize(challenge, context):
     return {"id": str(challenge.pk), "couple": challenge.couple_id, "creator": challenge.creator_id,
         "activity": challenge.snapshot, "state": challenge.state, "revision": challenge.revision,
         "accepted_by": challenge.accepted_by, "confirmed_by": challenge.confirmed_by, "paused_by": challenge.paused_by,
         "created_at": challenge.created_at, "completed_at": challenge.completed_at,
-        "room_id": str(room.pk) if mapping else None, "matrix_room_id": mapping.matrix_room_id if mapping else None,
-        "membership_epoch": mapping.membership_epoch if mapping else None, "card_event_id": challenge.card_event_id}
+        **context, "card_event_id": challenge.card_event_id}

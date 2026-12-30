@@ -126,7 +126,10 @@ class ChallengeTests(APITestCase):
         instance = CoupleChallenge.objects.get(pk=c["id"])
         for _ in range(24):
             instance.pk = uuid4(); instance.save(force_insert=True)
-        first = self.client.get("/api/social/challenges/history/").data["data"]
+        with patch.object(challenges, "_chat_context", wraps=challenges._chat_context) as context:
+            first = self.client.get("/api/social/challenges/history/").data["data"]
+            context.assert_called_once_with(instance.couple_id)
+        self.assertEqual(first["items"][0]["room_id"], challenges.data(instance)["room_id"])
         second = self.client.get("/api/social/challenges/history/", {"before": first["next"]}).data["data"]
         self.assertEqual(len(first["items"]), 20)
         self.assertEqual(len({c["id"] for c in first["items"] + second["items"]}), 25)

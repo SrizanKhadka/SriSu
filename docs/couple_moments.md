@@ -512,3 +512,17 @@ Original media GET and explicit view acknowledgement are unchanged.
 No data migration, additional storage or worker is required. Deploy this
 API first to enable the new filmstrip images. Older clients can ignore
 the new URL. Frontend starting revision 6083d410, backend 9453e8c4.
+
+### Made for two · public viewer
+Moment details and sequences can include nullable `public_couple` with only
+`display_name` and up to two protected avatar URLs (`avatars`). This is the
+existing discovery identity projection for visitors with access to a public
+Moment. It requires current mutual identity approval. Hidden identity and
+member views return null. Clients fall back to the authorized creator if the
+field is absent. No migration or deployment ordering is required. A private
+Fave never grants identity or media access.
+
+The optional photo field `feed_url` selects the fixed 1080 px JPEG variant
+for feed photos. The 480 px `preview_url` stays available for small controls.
+Both use the existing guarded photo route and the published crop or video
+poster. No arbitrary sizes, media storage changes or view receipts are involved.

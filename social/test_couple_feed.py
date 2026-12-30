@@ -597,7 +597,8 @@ class ExploreIntegrationTests(FeedFixtures, APITestCase):
         from social.models import CouplePrivacyConsentModel
         from social.services.couple_profile_sections import audience, digest, raw_sections
         target = self.couple()
-        self.moment(target)
+        moment = self.moment(target)
+        detail = reverse("couple_moments-detail", args=[moment.pk])
         members = list(target.memberships.select_related('user').order_by('position'))
         for position, member in enumerate(members):
             member.user.full_name = ['Alex', 'Sam'][position]
@@ -607,13 +608,18 @@ class ExploreIntegrationTests(FeedFixtures, APITestCase):
             'fingerprints':{'identity':digest(raw_sections(target, members, self.viewer)['identity'])}}
         target.save()
         self.assertNotIn('display_name', self.get_data()['results'][0]['couple'])
+        self.assertIsNone(self.client.get(detail).data["public_couple"])
         for member in members:
             CouplePrivacyConsentModel.objects.create(couple=target, user=member.user, proposal_version=1)
         self.assertEqual(self.get_data()['results'][0]['couple']['display_name'], 'Alex & Sam')
+        identity = self.client.get(detail).data["public_couple"]
+        self.assertEqual(identity["display_name"], "Alex & Sam")
+        self.assertEqual(set(identity), {"display_name", "avatars"})
         members[0].user.full_name = 'Changed private identity'
         members[0].user.save(update_fields=['full_name'])
         visible = self.get_data(reverse('couple-feed-check'), couples=str(target.pk))
         self.assertEqual(visible['results'][0]['couple'], {'id':target.pk})
+        self.assertIsNone(self.client.get(detail).data["public_couple"])
 
     def test_visible_revalidation_filters_faves_and_rechecks_expiry_and_permission(self):
         a, b = self.couple(), self.couple()
