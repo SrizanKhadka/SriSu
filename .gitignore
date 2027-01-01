@@ -134,3 +134,13 @@ dmypy.json
 cython_debug/
 
 /profiles
+
+# macOS Finder metadata at any depth.
+.DS_Store
+
+# Django runtime uploads. Bundled demo assets live in authentication/demo_assets/.
+/media/
+
+.local/
+*service-account*.json
+*firebase-adc*.json
