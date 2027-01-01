@@ -135,19 +135,12 @@ cython_debug/
 
 /profiles
 
-# Retired Django chat upload namespaces. Keep all other media trackable.
-/media/chats/media/
-/media/chats_media/
-/media/messages/media/
-/media/chat_encrypted/
+# macOS Finder metadata at any depth.
+.DS_Store
 
-/media/couples/couple_chat_private/
+# Django runtime uploads. Bundled demo assets live in authentication/demo_assets/.
+/media/
+
 .local/
 *service-account*.json
 *firebase-adc*.json
-
-# Generated demo uploads; the licensed source photo pack lives in authentication/demo_assets.
-/media/profiles/demo_v1/
-/media/user_album/demo_v1/
-/media/couples/profile_private/demo_v1/
-/media/couples/moments/demo_v1/
