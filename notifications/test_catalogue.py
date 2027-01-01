@@ -96,6 +96,29 @@ class CatalogueTests(MatrixFixtures, APITestCase):
         self.assertGreater(outcome.expires_at,timezone.now())
         self.assertEqual(destination(outcome,self.second,self.second_sid)["plan_id"],plan.pk)
 
+    def test_plan_outcomes_use_partner_copy_and_replay_does_not_repeat(self):
+        from notifications.previews import display_copy
+        self.register_other(self.first)
+        plan = self.plan()
+        plan = plans.act(self.second, plan.pk, uuid4(), plan.revision, "accept")
+        plan = plans.act(self.first, plan.pk, uuid4(), plan.revision, "propose", **self.values)
+        plan = plans.act(self.second, plan.pk, uuid4(), plan.revision, "decline")
+        event = Event.objects.get(context__action="keep_original", recipient=self.first)
+        self.assertIn("kept the original", display_copy(event, self.first)["title"])
+        plan.starts_at = timezone.now() - timedelta(minutes=5)
+        plan.save()
+        key = uuid4()
+        for _ in range(2):
+            plans.act(self.second, plan.pk, key, plan.revision, "complete")
+        done = Event.objects.get(context__action="complete", recipient=self.first)
+        self.assertTrue(done.quiet)
+        self.assertEqual(destination(done, self.first, self.first_sid)["plan_id"], plan.pk)
+        plan.refresh_from_db()
+        plans.act(self.second, plan.pk, uuid4(), plan.revision, "undo_complete")
+        with self.assertRaises(NotFound):
+            destination(done, self.first, self.first_sid)
+        self.assertTrue(Event.objects.filter(context__action="undo_complete", recipient=self.first).exists())
+
     def test_card_reservation_precedes_matrix_and_is_retry_safe_without_ack(self):
         plan=self.plan();r=self.reserve("plan",plan.pk);self.assertEqual(r.status_code,200)
         key=r.data["data"]["key"]

@@ -839,6 +839,17 @@
                   "place": {
                     "type": "string",
                     "maxLength": 240
+                  },
+                  "artwork": {
+                    "type": "string",
+                    "enum": [
+                      "sunrise",
+                      "movie",
+                      "coffee",
+                      "walk",
+                      "dinner",
+                      "video"
+                    ]
                   }
                 },
                 "required": [

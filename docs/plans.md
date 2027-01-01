@@ -1,5 +1,30 @@
 # Plans API and rollout
 
+## Illustrated tickets and calendar
+
+Both checkouts use `dev-core-architecture`. Backend base `baa2b5933560b21a86f2ad8df94c5eda06e62940`,
+frontend base `3443eee63c52b510b5161114e54659fab17b9287`. The approved demo extends Figma Planner `185:781`.
+
+1. Deploy server code and apply `social.0028_plan_artwork` with
+   `docker compose exec web python manage.py migrate` on the backend host.
+   Restart API and notification workers with the same version before updating
+   mobile clients. Earlier strict serializers reject artwork and the new query mode.
+2. Creation and proposals accept optional `artwork` values `sunrise`, `movie`,
+   `coffee`, `walk`, `dinner` or `video`. Old rows return an empty string.
+   Omission on a change preserves existing art. Acceptance applies the new
+   illustration along with the other proposed fields.
+3. `GET /api/social/plans/?mode=calendar&month=YYYY-MM&time_zone=Asia/Kathmandu`
+   uses the viewer's IANA zone (default UTC), inclusive local month start and
+   exclusive next month start. Includes completed dates and matches either the
+   current or proposed instant. Excludes cancelled and declined dates. Continue
+   with the same month and zone when using the signed cursor.
+4. Existing plan events distinguish accepting a change, keeping the original,
+   withdrawing a suggestion, cancelling, completing and reopening. Completion
+   and reopening use quiet partner events, bound to the current revision.
+   Checklist edits produce no plan alerts. Device reminders remain separate.
+
+## Original contract background
+
 Private couple agenda implemented on `codex/couple-chat-rebuild`, base
 `04f5652fd843daf1dc653f08a19c10f149b219fb`, paired with frontend
 `dev-core-architecture`, base `93fff640dd180614e78d9185355fbb287b2dc43a`.
@@ -47,8 +72,7 @@ creation, competing checklist changes, acceptance/cancellation and receipt rollb
 Plan metadata is authorized private couple data, server readable. Chat invitation
 references and replies use existing Matrix encryption. No new plaintext chat
 transport, custom encryption or invented read receipt is introduced. Reminder
-preferences stay on each client; there is no server push scheduler. Reminders are
-generic and reconcile only when the app can sync. Calendar is a user-confirmed
+preferences stay on each client; there is no server push scheduler. Reminder previews can include plan details and reconcile only when the app can sync. Calendar is a user-confirmed
 system editor copy, not automatic synchronization.
 
 ## Migration and compatibility

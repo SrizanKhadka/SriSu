@@ -97,6 +97,8 @@ def display_copy(event, user, *, aliases=None):
         plan = CouplePlanModel.objects.get(pk=event.resource)
         action = event.context.get("action")
         verb = "invited you to a plan" if kind == "plan.created" else "cancelled your plan" if kind == "plan.cancelled" else {
+            "accept_change": "accepted your plan change", "keep_original": "kept the original plan",
+            "complete": "marked your plan done", "undo_complete": "reopened your plan",
             "accept": "accepted your plan", "decline": "declined your plan", "propose": "suggested a plan change",
             "withdraw_change": "withdrew a plan change"}.get(action, {"yes": "accepted your plan", "no": "declined your plan",
                 "another_time": "suggested another time"}.get(plan.response, "updated your plan"))

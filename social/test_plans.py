@@ -25,6 +25,29 @@ class PlanTests(APITestCase):
         r=self.client.post(f"/api/social/plans/{p['id']}/actions/",dict(request_id=str(key or uuid4()),expected_revision=p['revision'],action=action,values=values),format='json')
         self.assertEqual(r.status_code,status,r.data)
         return r.data.get('data',{})
+    def test_calendar_local_boundaries_both_dates_and_artwork_consent(self):
+        p, body = self.create(starts_at='2090-01-31T20:00:00Z', artwork='movie')
+        p = self.act(p, 'accept', self.two)
+        p = self.act(p, 'propose', self.one, title="Walk", starts_at="2090-03-01T10:00:00Z", artwork="walk")
+        self.assertEqual(p['artwork'], 'movie')
+        self.assertEqual(p['pending_change']['artwork'], 'walk')
+        url = '/api/social/plans/?mode=calendar&time_zone=Asia/Kathmandu&month=2090-'
+        def ids(month):
+            return [item['id'] for item in self.client.get(url + month).data['data']['items']]
+        self.assertEqual(ids('01'), [])
+        self.assertEqual(ids('02'), [p['id']])
+        self.assertEqual(ids('03'), [p['id']])
+        self.assertEqual(self.client.get(url + '00').status_code, 400)
+        p = self.act(p, 'accept', self.two)
+        self.assertEqual(p['artwork'], 'walk')
+        self.assertEqual(ids('02'), [])
+        self.assertEqual(ids('03'), [p['id']])
+        self.act(p, 'propose', self.one, status=400, title='Walk', starts_at=body['starts_at'], artwork='unknown')
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get(url + '03').status_code, 404)
+        self.act(p, 'cancel', self.one)
+        self.assertEqual(ids('03'), [])
+
     def test_both_partners_propose_accept_checklist_complete_undo_and_history(self):
         p,_=self.create(); self.act(p,'accept',status=409)
         p=self.act(p,'accept',self.two);self.assertEqual(p['state'],'agreed')

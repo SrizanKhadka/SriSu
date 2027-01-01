@@ -89,13 +89,30 @@
               "enum": [
                 "upcoming",
                 "invitations",
-                "past"
+                "past",
+                "calendar"
               ]
             }
           },
           {
             "name": "cursor",
             "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "month",
+            "in": "query",
+            "description": "Required for calendar, YYYY-MM",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "time_zone",
+            "in": "query",
+            "description": "IANA zone for calendar day boundaries, default UTC",
             "schema": {
               "type": "string"
             }
@@ -428,6 +445,17 @@
           },
           "author": {
             "type": "integer"
+          },
+          "artwork": {
+            "type": "string",
+            "enum": [
+              "sunrise",
+              "movie",
+              "coffee",
+              "walk",
+              "dinner",
+              "video"
+            ]
           }
         },
         "required": [
@@ -588,6 +616,18 @@
           },
           "card_event_id": {
             "type": "string"
+          },
+          "artwork": {
+            "type": "string",
+            "enum": [
+              "sunrise",
+              "movie",
+              "coffee",
+              "walk",
+              "dinner",
+              "video",
+              ""
+            ]
           }
         },
         "required": [
@@ -734,6 +774,17 @@
           "couple": {
             "type": "integer",
             "minimum": 1
+          },
+          "artwork": {
+            "type": "string",
+            "enum": [
+              "sunrise",
+              "movie",
+              "coffee",
+              "walk",
+              "dinner",
+              "video"
+            ]
           }
         },
         "required": [
@@ -771,7 +822,7 @@
           },
           "values": {
             "type": "object",
-            "description": "Strict per action: propose uses title/starts_at/place/time_zone; add_item text and optional assigned_to; set_item item_id/checked; remove_item item_id; all others empty."
+            "description": "Strict per action: propose uses title/starts_at/place/time_zone and optional artwork; add_item text and optional assigned_to; set_item item_id/checked; remove_item item_id; all others empty."
           }
         },
         "required": [

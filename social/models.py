@@ -248,6 +248,7 @@ class CouplePlanModel(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     place = models.CharField(max_length=240, blank=True)
     time_zone = models.CharField(max_length=64, default="", blank=True)
+    artwork = models.CharField(max_length=12, blank=True, default="")
     pending_change = models.JSONField(default=dict)
     checklist = models.JSONField(default=list)
     creation_payload = models.JSONField(default=dict)

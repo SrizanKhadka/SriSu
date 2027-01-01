@@ -51,7 +51,7 @@ def data(plan, *, room=True):
     chat = ChatRoom.objects.filter(couple_id=plan.couple_id).first() if room else None
     mapping = MatrixRoomMapping.objects.filter(chat_room=chat, state='active', replacement_pending=False).first() if chat else None
     return {'id': plan.pk, 'couple': plan.couple_id, 'creator': plan.created_by_id,
-        'title': plan.title, 'starts_at': plan.starts_at, 'time_zone': plan.time_zone, 'place': plan.place,
+        'artwork': plan.artwork, 'title': plan.title, 'starts_at': plan.starts_at, 'time_zone': plan.time_zone, 'place': plan.place,
         'response': plan.response, 'response_note': plan.response_note, 'state': state(plan), 'revision': plan.revision,
         'pending_change': plan.pending_change or None, 'checklist': plan.checklist,
         'cancelled_at': plan.cancelled_at, 'cancelled_by': plan.cancelled_by_id,
@@ -101,6 +101,7 @@ def act(user, pk, request_id, expected_revision, action, **values):
             if date <= now: raise PlanConflict('That time has passed. Suggest another time.')
             if change:
                 for key in ('title', 'place', 'time_zone'): setattr(plan, key, change[key])
+                plan.artwork = change.get('artwork', plan.artwork)
                 plan.starts_at = date
             plan.response = 'yes'
         elif not change or plan.response != 'yes':
@@ -141,7 +142,15 @@ def act(user, pk, request_id, expected_revision, action, **values):
     if (action in ('accept', 'decline', 'propose', 'withdraw_change')
             and previous_proposal != payload(dict(response=plan.response, note=plan.response_note, change=plan.pending_change))):
         from notifications.domain import plan_event
-        plan_event("plan.responded", user, plan, f"{plan.pk}:{plan.revision}", action=action)
+        response = action
+        if change and action == "accept":
+            response = "accept_change"
+        elif change and action == "decline" and plan.response == "yes":
+            response = "keep_original"
+        plan_event("plan.responded", user, plan, f"{plan.pk}:{plan.revision}", action=response)
+    elif action in ("complete", "undo_complete"):
+        from notifications.domain import plan_event
+        plan_event("plan.responded", user, plan, f"{plan.pk}:{plan.revision}", action=action, quiet=True)
     elif action == 'cancel':
         from notifications.domain import plan_event
         plan_event("plan.cancelled", user, plan, f"{plan.pk}:{plan.revision}")

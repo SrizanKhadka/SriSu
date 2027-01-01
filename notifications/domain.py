@@ -10,6 +10,8 @@ def plan_signature(plan):
     # Checklist revisions do not supersede a response. Private values are never stored.
     value = {key: getattr(plan, key) for key in ("title", "starts_at", "place", "time_zone",
         "response", "response_note", "pending_change", "cancelled_at", "completed")}
+    if plan.artwork:
+        value["artwork"] = plan.artwork
     return salted_hmac("notification.plan", json.dumps(value, sort_keys=True, default=str)).hexdigest()
 
 
@@ -18,10 +20,13 @@ def plan_deadline(plan):
     return max(plan.starts_at, proposal) if proposal else plan.starts_at
 
 
+PLAN_OUTCOMES = ("decline", "withdraw_change", "keep_original", "complete", "undo_complete")
+
+
 def plan_event(kind, actor, plan, source, *, quiet=None, action=None):
     from .services import partner_event
     # A cancellation/decline describes an outcome, not a still-actionable invitation.
-    outcome = kind == "plan.cancelled" or plan.response == "no" or action in ("decline", "withdraw_change")
+    outcome = kind == "plan.cancelled" or plan.response == "no" or action in PLAN_OUTCOMES
     deadline = None if outcome else plan_deadline(plan)
     return partner_event(kind, actor, plan.couple, plan.pk, source, version=plan.revision,
         context={"plan_signature": plan_signature(plan), "action": action}, expires_at=deadline, quiet=quiet)
@@ -36,9 +41,12 @@ def plan_destination(event, couple, audience):
         if not plan.cancelled_at:
             raise NotFound()
     else:
-        if plan.cancelled_at or plan.completed:
+        action = event.context.get("action")
+        if action in ("complete", "undo_complete") and plan.revision != event.resource_version:
             raise NotFound()
-        outcome = event.kind == "plan.responded" and (plan.response == "no" or event.context.get("action") in ("decline", "withdraw_change"))
+        if plan.cancelled_at or (plan.completed and action != "complete"):
+            raise NotFound()
+        outcome = event.kind == "plan.responded" and (plan.response == "no" or action in PLAN_OUTCOMES)
         if not outcome and plan_deadline(plan) <= timezone.now():
             raise NotFound()
         if event.kind == "plan.created" and plan.response == "no":

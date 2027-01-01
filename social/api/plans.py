@@ -19,6 +19,7 @@ from social.models import CoupleMembershipModel
 from social.services import plans
 
 class PlanFields(StrictSerializer):
+    artwork = serializers.ChoiceField(choices=("sunrise", "movie", "coffee", "walk", "dinner", "video"), required=False)
     title = serializers.CharField(max_length=120)
     starts_at = serializers.DateTimeField()
     place = serializers.CharField(max_length=240, allow_blank=True, default='')
@@ -109,7 +110,22 @@ class PlanView(PrivateResponseMixin, viewsets.GenericViewSet):
         if mode == 'upcoming': rows = rows.filter(live, response='yes', starts_at__gt=now)
         elif mode == 'invitations': rows = rows.filter(live).filter(~Q(pending_change={}) | Q(response__in=['pending','another_time']))
         elif mode == 'past': rows = rows.filter(~live | Q(starts_at__lte=now, pending_change={}))
-        else: raise serializers.ValidationError({'mode': 'Choose upcoming, invitations or past.'})
+        elif mode == 'calendar':
+            month = request.query_params.get('month', '')
+            zone = PlanFields().validate_time_zone(request.query_params.get('time_zone', 'UTC'))
+            try:
+                start = datetime.strptime(month, '%Y-%m').replace(tzinfo=ZoneInfo(zone))
+                if not 1900 <= start.year <= 9998 or len(month) != 7:
+                    raise ValueError()
+            except ValueError:
+                raise serializers.ValidationError({'month': 'Choose a calendar month (YYYY-MM).'})
+            end = (start + timedelta(days=32)).replace(day=1)
+            # Include the suggested date as a separate marker without moving the agreement.
+            rows = rows.filter(cancelled_at__isnull=True).exclude(response='no').annotate(
+                suggested=Cast(KeyTextTransform('starts_at', 'pending_change'), DateTimeField())
+            ).filter(Q(starts_at__gte=start, starts_at__lt=end) | Q(suggested__gte=start, suggested__lt=end))
+            mode = f'calendar:{month}:{zone}'
+        else: raise serializers.ValidationError({'mode': 'Choose upcoming, invitations, past or calendar.'})
         cursor = request.query_params.get('cursor'); reverse = mode == 'past'
         if cursor:
             try:
