@@ -22,6 +22,11 @@ frontend base `3443eee63c52b510b5161114e54659fab17b9287`. The approved demo exte
    withdrawing a suggestion, cancelling, completing and reopening. Completion
    and reopening use quiet partner events, bound to the current revision.
    Checklist edits produce no plan alerts. Device reminders remain separate.
+   Inbox history checks the saved plan signature against current state.
+   Superseded events retain their action and route but omit time and place.
+   This display change requires restarting the updated API, with no additional
+   migration beyond 0028. The associated device check used backend `2c4469d`
+   and frontend `802d9f7f` before this correction.
 
 ## Original contract background
 

@@ -13,6 +13,25 @@ ROOT = '/api/notifications/v1/inbox/'
 
 @override_settings(**SETTINGS)
 class InboxTests(MatrixFixtures, APITestCase):
+    def test_later_plan_changes_do_not_rewrite_invitations_or_old_suggestions(self):
+        plan = self.plan()
+        invite = Event.objects.get(kind="plan.created")
+        plan = plans.act(self.second, plan.pk, uuid4(), plan.revision, "accept")
+        proposed = dict(self.values, starts_at=plan.starts_at + timedelta(days=1), place="First cafe")
+        plan = plans.act(self.first, plan.pk, uuid4(), plan.revision, "propose", **proposed)
+        old = Event.objects.get(context__action="propose")
+        proposed.update(starts_at=plan.starts_at + timedelta(days=2), place="Second cafe")
+        plan = plans.act(self.first, plan.pk, uuid4(), plan.revision, "propose", **proposed)
+        items = {r["id"]: r for r in self.listing()["items"]}
+        self.assertEqual(items[str(old.pk)]["body"], "Open the updated plan")
+        self.assertNotIn("Second cafe", str(items[str(old.pk)]["segments"]))
+        self.assertEqual(sum("Second cafe" in r["body"] for r in items.values()), 1)
+        plans.act(self.second, plan.pk, uuid4(), plan.revision, "accept")
+        row = next(r for r in self.listing()["items"] if r["kind"] == "plan.created")
+        self.assertEqual(row["body"], "Open the updated plan")
+        self.assertTrue(row["available"])
+        self.assertEqual(self.open(invite).data["data"]["destination"]["plan_id"], plan.pk)
+
     def test_inbox_nickname_has_typed_actor_span_and_retains_canonical_fallback(self):
         self.plan()
         context = self.second_client.get('/api/social/settings/').data['data']['partner']

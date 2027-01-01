@@ -102,16 +102,24 @@ def display_copy(event, user, *, aliases=None):
             "accept": "accepted your plan", "decline": "declined your plan", "propose": "suggested a plan change",
             "withdraw_change": "withdrew a plan change"}.get(action, {"yes": "accepted your plan", "no": "declined your plan",
                 "another_time": "suggested another time"}.get(plan.response, "updated your plan"))
-        change = plan.pending_change if action == "propose" else {}
-        starts = parse_datetime(change["starts_at"]) if change else plan.starts_at
-        zone = change.get("time_zone", plan.time_zone) or "UTC"
-        try:
-            starts = starts.astimezone(ZoneInfo(zone))
-        except (ZoneInfoNotFoundError, ValueError):
-            pass
-        details = [change.get("title", plan.title), starts.strftime("%a, %d %b · %H:%M") + f" {zone}",
-            change.get("place", plan.place)]
-        result.update(title=f"{actor} {verb}", body=" · ".join(text(v) for v in details if v))
+        # Inbox rows outlive the proposal. Never attribute a later date or place
+        # to an earlier invitation, or show a replacement proposal as the old one.
+        from .domain import plan_signature
+        signature = event.context.get("plan_signature")
+        current = signature == plan_signature(plan) if signature else event.resource_version == plan.revision
+        if not current:
+            result.update(title=f"{actor} {verb}", body="Open the updated plan")
+        else:
+            change = plan.pending_change if action == "propose" else {}
+            starts = parse_datetime(change["starts_at"]) if change else plan.starts_at
+            zone = change.get("time_zone", plan.time_zone) or "UTC"
+            try:
+                starts = starts.astimezone(ZoneInfo(zone))
+            except (ZoneInfoNotFoundError, ValueError):
+                pass
+            details = [change.get("title", plan.title), starts.strftime("%a, %d %b · %H:%M") + f" {zone}",
+                change.get("place", plan.place)]
+            result.update(title=f"{actor} {verb}", body=" · ".join(text(v) for v in details if v))
     elif kind.startswith("spark."):
         from social.models import SparkSession
         spark = SparkSession.objects.get(pk=event.resource)
