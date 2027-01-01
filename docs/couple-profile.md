@@ -143,3 +143,38 @@ a server-authored message, and story invites return a saved domain record.
   publication/revocation, visitor denial, question/plan cards, auth and chat recovery.
 - Tests use synthetic accounts and isolated databases. No unrestricted discovery,
   production data, live Twilio calls or deployment.
+
+## Me, You & Us
+
+Local pair based on SrizanKhadka/SriSu 027d6fb and SriZan12/SriSu 180b7c9e.
+Apply social.0029_living_profiles with manage.py migrate before deploying the API
+and then the client. No backfill or worker is needed. Existing profile endpoints
+and visitor projections remain compatible. For rollback, revert the client first
+and keep the tables so new profile content is preserved.
+
+Authenticated GET /api/social/profiles/living/ always addresses the caller. It
+returns an owner snapshot, the existing member projection when linked, and only
+the partner material granted to that exact pair of active memberships. The
+album list uses GET /api/social/profiles/living/photos/{photo_id}/, restricted
+to the owner and nonremoved photos. No new fields are exposed by Find Partner,
+visitor profiles, notifications or profile sharing. Data is server-readable.
+Expiry and unlinking control visibility, not physical erasure from storage.
+
+PATCH the same living endpoint with action, values, revision, audience and
+round_id from the last snapshot. Expect a new snapshot on success. On 409
+reload and reconcile rather than replay. The relationship and owner revision
+are checked under the existing write locks.
+
+| Action | Values and rules |
+|---|---|
+| detail | key (usual, comfort, joy, birthday), text up to 160, share flag. A new connection never inherits the old grant. |
+| note | text up to 125 and duration (tonight 12h, today 24h, week 168h). An unlinked note is private. |
+| letter / hide | Replace the caller’s letter with text up to 240, or hide the received letter by id. |
+| phrase / remove | title, meaning, origin and art (0–2), or own entry id. Maximum 100 entries. |
+| seal / withdraw | One or two distinct picks from pottery, bus, momos, sunrise, or empty values to withdraw an unresolved ballot. |
+| restart | Empty values, resolved rounds only. Round changes invalidate stale picks. |
+
+Empty text removes a detail, note or letter. Only the intersection is returned
+after both ballots arrive. Ballots are cleared on resolution. Run the allowlisted
+tools/workspace.py test suite including social.test_living_profiles. PostgreSQL
+row lock interleavings require a separate database integration run.

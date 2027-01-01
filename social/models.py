@@ -721,3 +721,28 @@ class MomentVideoFile(models.Model):
 
 # Explicit public following is separate from private CoupleFaveModel.
 from social.models_public_follows import CouplePublicFollow, CoupleFollowVersion
+
+
+class PersonalPage(models.Model):
+    """Owner drafts. Sharing grants reference an exact membership pair."""
+    user = models.OneToOneField(UserModel, on_delete=models.CASCADE)
+    revision = models.PositiveIntegerField(default=0)
+    details = models.JSONField(default=dict)
+    note = models.CharField(max_length=125, blank=True)
+    duration = models.CharField(max_length=12, blank=True)
+    expires = models.DateTimeField(null=True)
+    audience = models.CharField(max_length=64, blank=True)
+
+
+class SharedPage(models.Model):
+    """Bound to both membership rows, including for a repeat link."""
+    first = models.ForeignKey(CoupleMembershipModel, related_name="+", on_delete=models.CASCADE)
+    second = models.ForeignKey(CoupleMembershipModel, related_name="+", on_delete=models.CASCADE)
+    letters = models.JSONField(default=dict)
+    phrases = models.JSONField(default=list)
+    round_id = models.PositiveIntegerField(default=1)
+    ballots = models.JSONField(default=dict)
+    matches = models.JSONField(null=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("first", "second"), name="unique_shared_page_pair")]

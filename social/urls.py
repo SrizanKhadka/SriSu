@@ -1,3 +1,4 @@
+from social.api.living_profiles import LivingProfile, OwnPhoto
 
 from django.contrib import admin
 from django.urls import path, include, re_path
@@ -64,6 +65,8 @@ urlpatterns = [
     # Personal preferences and phone-based couple invitations are preserved.
     re_path(r"^(?:connect-single|single-connection|user-suggestions|get-suggestion-profile)(?:/.*)?$", RetiredDatingView.as_view(), name="retired-dating"),
     path("profiles/<int:couple_id>/story-invites/", ProfileStoryInvite.as_view(), name="profile-story-invite"),
+    path("profiles/living/photos/<int:photo_id>/", OwnPhoto.as_view(), name="living-own-photo"),
+    path("profiles/living/", LivingProfile.as_view(), name="living-profile"),
     path("profiles/me/", ProfileDetail.as_view(), name="profile-self"),
     path("profiles/<int:couple_id>/", ProfileDetail.as_view(), name="profile-detail"),
     path("profiles/<int:couple_id>/sections/<str:section>/", ProfileSection.as_view(), name="profile-section"),
